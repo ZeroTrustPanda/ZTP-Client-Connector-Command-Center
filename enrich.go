@@ -66,8 +66,9 @@ type Enrichment struct {
 	DisablesAt   int64              `json:"disables_at"`
 	DisablesFrom int64              `json:"disables_from"` // earliest window start covered
 	DisablesCols []string           `json:"disables_columns,omitempty"`
-	Calls        map[string][]int64 `json:"calls"`             // download endpoint -> call times (rate limit: 3 a day)
-	Requested    map[string]int64   `json:"removal_requested"` // udid -> when a soft remove was sent
+	DisablesRows int                `json:"disables_rows,omitempty"` // events read from the last download, before filtering
+	Calls        map[string][]int64 `json:"calls"`                   // download endpoint -> call times (rate limit: 3 a day)
+	Requested    map[string]int64   `json:"removal_requested"`       // udid -> when a soft remove was sent
 	Removals     []RemovalRecord    `json:"removals"`
 }
 

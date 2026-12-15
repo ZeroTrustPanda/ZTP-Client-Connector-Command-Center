@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -330,6 +332,9 @@ func TestReportsAgree(t *testing.T) {
 		t.Fatalf("active devices disagree: summary %d, devices %d, posture %d, os %d, estate %d", active, len(devs),
 			po["totals"].(map[string]int)["devices"], osr["active"].(int), len(rows))
 	}
+	if sn := tr.store.LastSnapshot(true); sn.Physical != est["physical"].(int) || sn.Active != active {
+		t.Fatalf("the pull recorded %d devices, %d active; the reports show %d and %d", sn.Physical, sn.Active, est["physical"], active)
+	}
 	bs := est["by_state"].(map[string]int)
 	if bs["active"]+bs["stale"]+bs["not_registered"] != est["physical"].(int) {
 		t.Fatalf("estate states do not add up: %v of %v", bs, est["physical"])
@@ -645,5 +650,35 @@ func BenchmarkEstateFirstBuild100k(b *testing.B) {
 	for i := 0; b.Loop(); i++ {
 		tr.store.SetTarget("Windows", fmt.Sprintf("5.0.0.%d", 1000+i)) // forces a rebuild
 		tr.estate(tr.campaign())
+	}
+}
+
+// The API returns records in no fixed order. The same records must always merge the same way,
+// or the snapshot and the reports disagree about how many devices there are.
+func TestDedupeDoesNotDependOnOrder(t *testing.T) {
+	now := nowTS()
+	at := func(daysAgo int64) *int64 { v := now - daysAgo*86400; return &v }
+	var ds []Device
+	for i := range 40 {
+		host, user := fmt.Sprintf("PC-%d", i), fmt.Sprintf("u%d", i)
+		// three records per machine name: in use, in use on other hardware, and long quiet
+		ds = append(ds,
+			Device{UDID: fmt.Sprintf("HWAAAAAA%04d:1", i), Hostname: host, User: user, RegState: "Registered", LastSeen: at(0)},
+			Device{UDID: fmt.Sprintf("HWBBBBBB%04d:1", i), Hostname: host, User: user, RegState: "Registered", LastSeen: at(1)},
+			Device{UDID: fmt.Sprintf("HWCCCCCC%04d:1", i), Hostname: host, User: user, RegState: "Registered", LastSeen: at(30)},
+			Device{UDID: fmt.Sprintf("HWDDDDDD%04d:1", i), Hostname: host, User: user, RegState: "Remove pending", LastSeen: at(60)})
+	}
+	want := -1
+	for round := range 20 {
+		rand.Shuffle(len(ds), func(i, j int) { ds[i], ds[j] = ds[j], ds[i] })
+		reps, _ := Dedupe(slices.Clone(ds))
+		if want < 0 {
+			want = len(reps)
+		} else if len(reps) != want {
+			t.Fatalf("round %d: %d devices, first round gave %d", round, len(reps), want)
+		}
+	}
+	if want != 80 {
+		t.Fatalf("each name has two machines in use; the quiet and removed records belong to one of them: got %d, want 80", want)
 	}
 }

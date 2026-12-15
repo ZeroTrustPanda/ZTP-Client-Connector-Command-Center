@@ -83,12 +83,22 @@ days and kept for 180.
   device that never checks in again stays in Removal Pending.
 - `forceRemoveDevices` is never called.
 
-## Still to confirm against a live tenant
+## Checked against a live tenant (2026-12-15)
 
-These were built from documentation and SDK source, and tested against the mock tenant in
-`tools/mocktenant`:
+Read-only run on a production-cloud lab tenant with about 1,260 device records:
 
-1. The column names of both CSV exports.
-2. The list path and response shape of `application-profiles`.
-3. Whether `getDevices` honours a page size of 5000 on every cloud.
-4. The exact success response of `removeDevices`.
+- `getDevices` returned every record in one page of 5000; the pull took about 3 seconds.
+- `application-profiles` works at the path above and returns the attached posture profile.
+- The service status export parsed as it came (23 columns, one row per device record).
+- The disable reasons export has the columns `User`, `UDID`, `Platform`, `Service`,
+  `Disable Time`, `Disable Reason`: one row per event.
+- The registration state for a device waiting to be removed is spelled `Remove pending` by
+  the API (the portal shows "Removal Pending"). Both are accepted.
+- Some Windows 11 records carry no release or build in `os_version`
+  (`Microsoft Windows 11 Pro;64 bit;amd64`). They are shown as "release not reported".
+
+## Still to confirm
+
+1. The time format in the disable reasons export: the lab tenant had no events in the window.
+2. The exact success response of `removeDevices`: the live run was read-only.
+3. Paging on a tenant with more than 5000 records, and on the other clouds.

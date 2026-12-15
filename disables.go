@@ -507,7 +507,7 @@ func (t *Tracker) DisableReport(q map[string]string, withRows bool) map[string]a
 		"users": ul, "themes": sortRows(themes), "policies": sortRows(pols), "by_day": dl, "by_hour": hours,
 		"source": map[string]any{
 			"ok": e.DisablesErr == "" && e.DisablesAt > 0, "error": e.DisablesErr, "at": e.DisablesAt,
-			"from": e.DisablesFrom, "columns": e.DisablesCols, "stored": len(e.Disables),
+			"from": e.DisablesFrom, "columns": e.DisablesCols, "rows": e.DisablesRows, "stored": len(e.Disables),
 			"downloads_left": left, "next_free": nextFree, "demo": t.demo,
 		},
 	}

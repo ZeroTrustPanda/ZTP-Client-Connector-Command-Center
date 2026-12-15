@@ -266,7 +266,7 @@ func (t *tenant) removeDevices(w http.ResponseWriter, r *http.Request) {
 	n := 0
 	for _, d := range t.devices {
 		if want[d.UDID] && d.State == "Registered" {
-			d.State = "Removal Pending"
+			d.State = "Remove pending"
 			n++
 		}
 	}

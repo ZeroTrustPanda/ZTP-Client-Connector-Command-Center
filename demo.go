@@ -107,7 +107,7 @@ func NewDemoSource(n int, seed int64) *DemoSource {
 		case x < 0.06:
 			dv.offlineSince = i64p(s - int64(35+r.Intn(105))*86400)
 		case x < 0.08:
-			dv.reg = "Removal Pending"
+			dv.reg = "Remove pending"
 		case x < 0.09:
 			dv.reg = "Unregistered"
 		case x < 0.095:

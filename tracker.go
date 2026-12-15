@@ -293,7 +293,7 @@ func (t *Tracker) refreshDisables(ctx context.Context, c *OneAPIClient, asOf int
 		log.Printf("Disable reasons not read: %v", err)
 	}
 	t.extras.update(func(e *Enrichment) {
-		e.DisablesCols = cols
+		e.DisablesCols, e.DisablesRows = cols, len(ev)
 		if err != nil {
 			e.DisablesErr = err.Error()
 			return
@@ -535,7 +535,7 @@ func (t *Tracker) Annotated(c *Campaign, osF, policyF string) ([]AnnotatedDevice
 		switch a.EstateState {
 		case "not_registered":
 			switch strings.ToLower(strings.TrimSpace(a.RegState)) {
-			case "removal pending":
+			case "removal pending", "remove pending": // the API says "Remove pending"; the portal, "Removal Pending"
 				ex.RemovalPending++
 			case "unregistered":
 				ex.Unregistered++

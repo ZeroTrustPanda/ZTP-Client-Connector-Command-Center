@@ -26,6 +26,9 @@ First public release, as **ZTP Client Connector Command Center**.
 - Windows 11 26H1, Windows 10 and 11 LTSC, and macOS 10.x were classified wrongly; a
   release now counts as supported through its last day.
 - Two machines in active use with the same name and user were merged into one.
+- Merging duplicate records no longer depends on the order the API returns them in, so the
+  pull summary and the reports always show the same device counts.
+- Devices in the API's `Remove pending` state are counted as removal pending, not "other".
 - A damaged data file is set aside and the program starts, instead of failing.
 - Stops cleanly: a pull in progress is cancelled and files are finished before exit.
 

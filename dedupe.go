@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -127,7 +128,7 @@ func Dedupe(devs []Device) ([]Device, map[string]DupInfo) {
 			hosts[hw[i]][strings.ToLower(devs[i].Hostname)] = true
 		}
 	}
-	firstHW, firstHU := map[string]int{}, map[string]int{}
+	firstHW, byHU := map[string]int{}, map[string][]int{}
 	for i := range devs {
 		if k := hw[i]; k != "" && len(hosts[k]) <= 3 {
 			if j, ok := firstHW[k]; ok {
@@ -137,12 +138,27 @@ func Dedupe(devs []Device) ([]Device, map[string]DupInfo) {
 			}
 		}
 		if k := hostUserKey(&devs[i]); k != "" {
-			if j, ok := firstHU[k]; ok {
+			byHU[k] = append(byHU[k], i)
+		}
+	}
+	// Records sharing a hostname and user are compared best record first, so the result does
+	// not depend on the order the API returned them in.
+	for _, idx := range byHU {
+		if len(idx) < 2 {
+			continue
+		}
+		slices.SortFunc(idx, func(a, b int) int {
+			if better(&devs[a], &devs[b]) {
+				return -1
+			}
+			return 1
+		})
+		for n, i := range idx[1:] {
+			for _, j := range idx[:n+1] {
 				if sameMachine(&devs[j], &devs[i], hw[j], hw[i]) {
 					union(j, i)
+					break
 				}
-			} else {
-				firstHU[k] = i
 			}
 		}
 	}
