@@ -1,0 +1,19 @@
+# Data folders hold the API client secret and device data. Never commit them.
+command-center-data/
+zcc-tracker-data/
+*.corrupt-*
+
+# Build output
+dist/
+/ztp-client-connector-command-center*
+/mocktenant
+*.exe
+*.test
+*.out
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+__pycache__/
