@@ -18,6 +18,11 @@ on this repository. Do not open a public issue for them.
   your vanity domain and cloud, which may contain only letters, digits and hyphens. A URL
   override must be `https`, and changing the sign-in host requires typing the secret again.
   The secret is never sent to the browser.
+- **The secret is encrypted at rest.** The client secret is saved only in `secrets.enc`,
+  encrypted with AES-256-GCM. The key is derived from a password you choose
+  (PBKDF2-HMAC-SHA256, 600,000 rounds) and is held in memory only: no key file, no copy of
+  the password and no readable secret is written to disk. After a restart the program asks
+  for the password; until then pulls are paused and nothing is sent to the tenant.
 - **Certificate checks are always on.** A custom CA bundle can be added for TLS inspection;
   verification cannot be turned off.
 - **One write action.** Soft remove on the Cleanup tab is the only call that changes the
@@ -26,11 +31,17 @@ on this repository. Do not open a public issue for them.
 
 ## What you should know
 
-- **The client secret is stored in plain text** in `config.json` inside the data folder. On
-  macOS and Linux the file is readable only by you; Windows file permissions are not changed.
-  Keep the data folder somewhere only you can read, or supply the credentials through the
-  `ZSCALER_CLIENT_ID`, `ZSCALER_CLIENT_SECRET`, `ZSCALER_VANITY_DOMAIN` and `ZSCALER_CLOUD`
-  environment variables, which are never written to disk.
+- **The password is the key.** A short or reused password weakens the encryption; use a long
+  one. If it is lost, the secret cannot be recovered: start once with `--reset-secret` and
+  enter the client secret again. While the program is running and unlocked, the secret is in
+  its memory, as it has to be to sign in.
+- **Unattended use.** Set `COMMAND_CENTER_PASSWORD` and the program unlocks itself at start,
+  or supply the credentials through `ZSCALER_CLIENT_ID`, `ZSCALER_CLIENT_SECRET`,
+  `ZSCALER_VANITY_DOMAIN` and `ZSCALER_CLOUD`. Environment values are never written to disk;
+  protect whatever sets them.
+- **Upgrading from an earlier build.** Builds before 4.1 kept the secret readable in
+  `config.json`. This version warns about it and removes it from that file as soon as you
+  set a password.
 - **The data folder holds device data**: hostnames, user names, and the reasons users typed
   when they turned a service off. Treat it like any export from the admin portal.
 - **Give the API client the least it needs.** View only is enough for everything except

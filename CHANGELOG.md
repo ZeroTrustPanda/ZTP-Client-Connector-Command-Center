@@ -5,6 +5,10 @@
 First public release, as **ZTP Client Connector Command Center**.
 
 ### Security
+- The client secret is saved encrypted (AES-256-GCM, key derived from a password you choose)
+  instead of readable in `config.json`. A secret left by an earlier build is moved as soon as
+  a password is set. `COMMAND_CENTER_PASSWORD` unlocks unattended runs; `--reset-secret`
+  starts over when the password is lost.
 - The server listens on this computer only; the `--host` option is gone.
 - Vanity domain and cloud are validated, URL overrides must be `https`, and the client
   secret must be typed again when the sign-in host changes.

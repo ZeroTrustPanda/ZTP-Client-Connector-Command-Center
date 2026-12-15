@@ -33,7 +33,8 @@ Every tab has one **Download CSV** button. Every number on a tile opens the list
    it against `SHA256SUMS.txt`. The binaries are not code signed, so Windows SmartScreen and
    macOS Gatekeeper will ask before the first run.
 2. Run it. Your browser opens at `http://127.0.0.1:8765`.
-3. Follow the setup wizard: vanity domain, client ID, client secret, **Test connection**.
+3. Follow the setup wizard: vanity domain, client ID, client secret, a password to encrypt
+   the secret with, then **Test and save connection**.
 
 To look around first without a tenant, run it with `--demo` (on Windows, double-click
 `Start demo.bat`). Demo mode uses a synthetic fleet and saves nothing.
@@ -81,11 +82,24 @@ sending it. Exports are never retried, because a retry would spend a download.
 --pull-once       pull once, save a snapshot and exit (for Task Scheduler or cron)
 --no-browser      don't open the browser
 --no-scheduler    no scheduled pulls in this process
+--reset-secret    forget the saved client secret and its password, then exit
 --version         print the version and exit
 ```
 
-Credentials can come from the environment instead of the settings page, and are then never
-written to disk: `ZSCALER_CLIENT_ID`, `ZSCALER_CLIENT_SECRET`, `ZSCALER_VANITY_DOMAIN`,
+## The client secret and its password
+
+The client secret is saved encrypted (AES-256-GCM) with a key made from a password you
+choose. Neither the key nor the password is written to disk.
+
+- After a restart the program asks for the password. Until you enter it, pulls are paused
+  and the saved history is still shown.
+- Change it under **Settings › Connection**.
+- For unattended pulls, set `COMMAND_CENTER_PASSWORD` and the program unlocks itself.
+- Lost password: run once with `--reset-secret`, then enter the client secret again. Your
+  history is kept.
+
+Credentials can also come from the environment instead of the settings page, and are then
+never saved at all: `ZSCALER_CLIENT_ID`, `ZSCALER_CLIENT_SECRET`, `ZSCALER_VANITY_DOMAIN`,
 `ZSCALER_CLOUD`.
 
 Only one copy uses a data folder at a time. If the dashboard is already open, `--pull-once`
@@ -97,7 +111,8 @@ The data folder holds:
 
 | File | Contents |
 | --- | --- |
-| `config.json` | Settings, including the client secret **in plain text** |
+| `config.json` | Settings. No secret |
+| `secrets.enc` | The client secret, encrypted with your password |
 | `snapshots.jsonl` | One summary line per pull |
 | `devices.json` | The latest device list |
 | `version_changes.jsonl` | Each version change seen on a device |
@@ -146,7 +161,6 @@ python3 tools/clicktest/clicktest.py /tmp/ccc /tmp/mocktenant --chrome "$(which 
   dashboard shows ZDX coverage instead.
 - OS support dates and Client Connector advisories are built into the program and were
   last checked on 2026-12-14. Newer releases show as unknown until the tables are updated.
-- The client secret is stored in plain text unless you use the environment variables.
 
 ## Licence
 

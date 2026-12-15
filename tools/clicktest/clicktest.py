@@ -17,7 +17,8 @@ from playwright.sync_api import sync_playwright
 
 APP, MOCK = sys.argv[1], sys.argv[2]
 CHROME = sys.argv[sys.argv.index("--chrome") + 1] if "--chrome" in sys.argv else None
-DEMO_PORT, MOCK_PORT, LIVE_PORT = 8891, 8892, 8893
+DEMO_PORT, MOCK_PORT, LIVE_PORT, FRESH_PORT = 8891, 8892, 8893, 8894
+PASSWORD = "click-test-password-1"
 results, procs = [], []
 
 def check(name, ok, detail=""):
@@ -395,6 +396,7 @@ def mock_tests(browser):
     P = Page(browser, base); pg = P.pg
     pg.goto(base); P.settle(600)
     check("wizard opens at the first pull when a connection is saved", pg.is_visible("#wPull"))
+    check("a secret left readable by an earlier version is called out", "saved unencrypted" in P.text("#banners"))
     check("no call to the tenant before a pull is asked for", mock("/_calls") == {}, mock("/_calls"))
 
     def wait_until(expr, secs):
@@ -421,6 +423,19 @@ def mock_tests(browser):
     pg.wait_for_timeout(700); pg.keyboard.press("Escape"); P.settle()
     st = json.loads(pg.request.get(base + "api/status").text())
     check("pull result: records, physical devices and active devices reported", st["last_ok"]["total_raw"] > 1200 and st["last_ok"]["physical"] == 1200 and 0 < st["last_ok"]["active"] < 1200, st["last_ok"])
+
+    # encrypt the secret an earlier version left readable
+    files = lambda: {f: open(os.path.join(data, f), "rb").read() for f in os.listdir(data) if os.path.isfile(os.path.join(data, f))}
+    pg.click("#banners [data-pw=create]"); P.settle()
+    pg.fill("#pwNew", "short"); pg.fill("#pwNew2", "short"); pg.click("#pwOk"); P.settle()
+    check("a short password is refused", "12 characters" in P.text("#pwMsg") and pg.is_visible("#pwModal.open"))
+    pg.fill("#pwNew", PASSWORD); pg.fill("#pwNew2", PASSWORD + "x"); pg.click("#pwOk"); P.settle()
+    check("two different passwords are refused", "don't match" in P.text("#pwMsg"))
+    pg.fill("#pwNew2", PASSWORD); pg.click("#pwOk"); P.settle(2500)
+    fs = files()
+    check("setting a password encrypts the secret: no file holds it or the password any more",
+          "secrets.enc" in fs and not any(b"mock-secret" in v or PASSWORD.encode() in v for v in fs.values()), sorted(fs))
+    check("the unencrypted-secret warning is gone", "saved unencrypted" not in P.text("#banners") and not pg.is_visible("#pwModal.open"))
 
     mock("/_reset", "POST"); pg.click("#pullBtn"); wait_pull()
     c2 = mock("/_calls")
@@ -498,11 +513,50 @@ def mock_tests(browser):
     start(app_args, "/tmp/clicktest-live2.log")
     back = wait_until("document.querySelector('#offline').innerHTML==='' && !!S.summary", 30)
     check("the page reconnects by itself, with history intact", back and json.loads(pg.request.get(base + "api/status").text())["snapshots"] == snaps2)
+    # after a restart the secret is locked until the password is entered
+    st = json.loads(pg.request.get(base + "api/status").text())
+    check("after a restart the saved secret is locked", st["locked"] and not st["configured"] and "Locked" in P.text("#banners") and pg.is_disabled("#pullBtn"), st.get("locked"))
+    mock("/_reset", "POST")
+    check("the page asks for the password by itself after a restart", pg.is_visible("#pwModal.open"))
+    if not pg.is_visible("#pwModal.open"):
+        pg.click("#banners [data-pw=unlock]"); P.settle()
+    pg.fill("#pwCur", "not-the-password"); pg.click("#pwOk"); P.settle(2500)
+    check("a wrong password does not unlock", "Wrong password" in P.text("#pwMsg") and pg.is_visible("#pwModal.open"))
+    pg.fill("#pwCur", PASSWORD); pg.click("#pwOk"); P.settle(2500)
+    st = json.loads(pg.request.get(base + "api/status").text())
+    check("the right password unlocks", not st["locked"] and st["configured"] and not pg.is_visible("#pwModal.open") and "Locked" not in P.text("#banners"))
+    pg.click("#pullBtn"); wait_pull()
+    check("pulls work again after unlocking, and nothing was sent while locked", mock("/_calls") == {"token": 1, "getDevices": 2}, mock("/_calls"))
+    P.tab("setup"); pg.click("#sProtect [data-pw=change]"); P.settle()
+    pg.fill("#pwCur", PASSWORD); pg.fill("#pwNew", PASSWORD + "-new"); pg.fill("#pwNew2", PASSWORD + "-new"); pg.click("#pwOk"); P.settle(3500)
+    r = pg.request.post(base + "api/unlock", data=json.dumps({"password": PASSWORD + "-new"}), headers={"Content-Type": "application/json", "X-Command-Center-Token": pg.evaluate("CSRF")})
+    check("the password can be changed", r.status == 200 and not pg.is_visible("#pwModal.open") and not any(b"mock-secret" in v for v in files().values()))
     secret_seen = "mock-secret" in pg.request.get(base + "api/settings").text() or "mock-secret" in pg.content()
     check("the client secret is never sent to the page", not secret_seen)
     check("mock tenant: no script errors", not [e for e in P.errors if "ERR_CONNECTION_REFUSED" not in e], P.errors[:5])
     over = {k: v for k, v in mock("/_calls").items() if "over_limit" in k}
     check("the tenant's daily export limit was never exceeded", not over, over)
+    pg.close()
+
+    # a new install: the wizard asks for the password with the secret
+    fresh = tempfile.mkdtemp(prefix="clicktest-fresh-")
+    json.dump({"token_url": f"http://127.0.0.1:{MOCK_PORT}/oauth2/v1/token", "api_base": f"http://127.0.0.1:{MOCK_PORT}"}, open(os.path.join(fresh, "config.json"), "w"))
+    start([APP, "--no-browser", "--no-scheduler", "--port", str(FRESH_PORT), "--data-dir", fresh], "/tmp/clicktest-fresh.log")
+    fbase = f"http://127.0.0.1:{FRESH_PORT}/"
+    check("app starts on an empty data folder", wait_http(fbase + "api/status"))
+    P = Page(browser, fbase); pg = P.pg
+    pg.goto(fbase); P.settle(600)
+    for _ in range(3):
+        if pg.is_visible("#wSecret"): break
+        pg.click("#wizNext"); P.settle()
+    check("new install: the wizard asks for a password next to the secret", pg.is_visible("#wPass") and pg.is_visible("#wPass2"))
+    pg.fill("#wId", "mock-client"); pg.fill("#wSecret", "mock-secret"); pg.click("#wTest"); P.settle(500)
+    check("new install: the secret is not saved without a password", "12 characters" in P.text("#wConnMsg") and not os.path.exists(os.path.join(fresh, "secrets.enc")), P.text("#wConnMsg"))
+    pg.fill("#wPass", PASSWORD); pg.fill("#wPass2", PASSWORD); pg.click("#wTest"); P.settle(3500)
+    ff = {f: open(os.path.join(fresh, f), "rb").read() for f in os.listdir(fresh) if os.path.isfile(os.path.join(fresh, f))}
+    check("new install: connected, and the secret is only on disk encrypted",
+          "Connected and saved" in P.text("#wConnMsg") and "secrets.enc" in ff and not any(b"mock-secret" in v or PASSWORD.encode() in v for v in ff.values()), (P.text("#wConnMsg")[:80], sorted(ff)))
+    check("new install: no script errors", not P.errors, P.errors[:5])
     pg.close()
 
 def main():

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -67,6 +68,15 @@ func NewTracker(ctx context.Context, dataDir string, demo bool) (*Tracker, error
 	if demo {
 		t.demoSrc = NewDemoSource(2400, 11)
 		t.seedDemo()
+		return t, nil
+	}
+	// With the password in the environment the program unlocks itself, for unattended pulls.
+	if pw := os.Getenv(passwordEnv); pw != "" && t.cfg.vault.Exists() {
+		if err := t.cfg.vault.Unlock(pw); err != nil {
+			log.Printf("%s did not unlock the saved client secret: %v", passwordEnv, err)
+		} else if err := t.cfg.Protect(); err != nil {
+			log.Printf("config: %v", err)
+		}
 	}
 	return t, nil
 }
@@ -184,6 +194,8 @@ func (t *Tracker) Pull(ctx context.Context) IngestResult {
 				}
 			}
 		}
+	} else if t.cfg.Locked() {
+		err = &APIError{msg: errVaultLocked.Error() + " For unattended pulls, set " + passwordEnv + "."}
 	} else if !cfg.Configured() {
 		err = &APIError{msg: "API credentials are not configured. Open Settings."}
 	} else {
@@ -302,6 +314,9 @@ func (t *Tracker) RefreshDownloads(ctx context.Context, which string) map[string
 		return map[string]any{"ok": true, "demo": true}
 	}
 	cfg := t.cfg.Effective()
+	if t.cfg.Locked() {
+		return map[string]any{"ok": false, "error": errVaultLocked.Error()}
+	}
 	if !cfg.Configured() {
 		return map[string]any{"ok": false, "error": "API credentials are not configured. Open Settings."}
 	}

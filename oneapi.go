@@ -29,7 +29,7 @@ import (
 type Config struct {
 	VanityDomain    string  `json:"vanity_domain"`
 	ClientID        string  `json:"client_id"`
-	ClientSecret    string  `json:"client_secret"`
+	ClientSecret    string  `json:"client_secret,omitempty"` // never written by this version; see ConfigStore
 	Cloud           string  `json:"cloud"`
 	TokenURL        string  `json:"token_url"`
 	APIBase         string  `json:"api_base"`
@@ -41,6 +41,7 @@ type Config struct {
 	SetupDone       bool    `json:"setup_done"`
 	CleanupDays     int     `json:"cleanup_days"`
 	TourDone        bool    `json:"tour_done"`
+	SecretSaved     bool    `json:"secret_saved,omitempty"` // a client secret is in the encrypted vault
 }
 
 const maxPageSize = 5000
@@ -56,16 +57,24 @@ var envMap = map[string]string{
 }
 
 // ConfigStore holds the saved configuration and writes it back on every change.
+//
+// The client secret is not part of config.json. It lives in the encrypted vault, or comes from
+// the environment. A config.json written by an earlier version may still hold a readable secret:
+// it keeps working, is reported as "legacy", and is moved into the vault and removed from the
+// file as soon as a password is set.
 type ConfigStore struct {
 	mu      sync.RWMutex
 	path    string
 	persist bool
 	c       Config
+	vault   *Vault
+	legacy  string // the readable secret found in an old config.json, until it is moved
 }
 
 // NewConfigStore loads config.json, or starts from the defaults when it is missing or unreadable.
 func NewConfigStore(path string, persist bool) *ConfigStore {
-	cs := &ConfigStore{path: path, persist: persist, c: defaultConfig()}
+	cs := &ConfigStore{path: path, persist: persist, c: defaultConfig(),
+		vault: NewVault(filepath.Join(filepath.Dir(path), vaultFile), persist)}
 	if !persist {
 		return cs
 	}
@@ -77,7 +86,27 @@ func NewConfigStore(path string, persist bool) *ConfigStore {
 		quarantine(path, err)
 		cs.c = defaultConfig()
 	}
+	cs.legacy = cs.c.ClientSecret
 	return cs
+}
+
+// LegacySecret reports whether a readable secret from an earlier version is still in config.json.
+func (cs *ConfigStore) LegacySecret() bool {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	return cs.legacy != ""
+}
+
+// SecretStored reports whether a client secret has been saved, even if it is locked right now.
+func (cs *ConfigStore) SecretStored() bool {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	return cs.c.SecretSaved || cs.c.ClientSecret != ""
+}
+
+// Locked reports whether a saved secret is waiting for the password.
+func (cs *ConfigStore) Locked() bool {
+	return os.Getenv(envMap["client_secret"]) == "" && cs.vault.Exists() && !cs.vault.Unlocked() && cs.SecretStored() && !cs.LegacySecret()
 }
 
 // Effective returns the config with environment-variable overrides and defaults applied.
@@ -85,6 +114,9 @@ func (cs *ConfigStore) Effective() Config {
 	cs.mu.RLock()
 	c := cs.c
 	cs.mu.RUnlock()
+	if s := cs.vault.Get(secretClient); s != "" {
+		c.ClientSecret = s
+	}
 	for key, dst := range map[string]*string{"client_id": &c.ClientID, "client_secret": &c.ClientSecret,
 		"vanity_domain": &c.VanityDomain, "cloud": &c.Cloud} {
 		if v := os.Getenv(envMap[key]); v != "" {
@@ -114,11 +146,40 @@ func (cs *ConfigStore) Update(fn func(*Config)) error {
 	if err := os.MkdirAll(filepath.Dir(cs.path), 0o700); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(cs.c, "", "  ")
+	// A secret goes into the vault as soon as the vault is open, and leaves this struct.
+	if cs.c.ClientSecret != "" && cs.vault.Unlocked() {
+		if err := cs.vault.Set(secretClient, cs.c.ClientSecret); err != nil {
+			return err
+		}
+		cs.c.ClientSecret, cs.c.SecretSaved, cs.legacy = "", true, ""
+	}
+	// Only a secret that an earlier version already left in the file may stay there. A new one
+	// that could not be encrypted is kept in memory for this run and never written.
+	out := cs.c
+	if out.ClientSecret != cs.legacy {
+		out.ClientSecret = ""
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeAtomic(cs.path, b)
+}
+
+// Protect moves a secret left in config.json by an earlier version into the open vault.
+func (cs *ConfigStore) Protect() error {
+	return cs.Update(func(*Config) {})
+}
+
+// ForgetSecret removes every saved copy of the client secret (used by --reset-secret).
+func (cs *ConfigStore) ForgetSecret() error {
+	if err := cs.vault.Reset(); err != nil {
+		return err
+	}
+	cs.mu.Lock()
+	cs.legacy = ""
+	cs.mu.Unlock()
+	return cs.Update(func(c *Config) { c.ClientSecret, c.SecretSaved = "", false })
 }
 
 // Configured reports whether there is enough to sign in.

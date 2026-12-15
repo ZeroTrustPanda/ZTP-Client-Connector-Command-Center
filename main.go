@@ -260,6 +260,7 @@ func (s *server) status() map[string]any {
 		"next_pull_at": next, "interval_minutes": cfg.IntervalMinutes, "stale_days": cfg.StaleDays,
 		"grace_days": cfg.GraceDays, "snapshots": t.store.SnapshotCount(), "server_time": nowTS(),
 		"tenant": tenantLabel(cfg), "data_dir": t.dataDir, "setup_done": cfg.SetupDone, "tour_done": cfg.TourDone,
+		"locked": !t.demo && t.cfg.Locked(), "legacy_secret": !t.demo && t.cfg.LegacySecret(),
 	}
 }
 
@@ -275,7 +276,9 @@ func (s *server) settings() map[string]any {
 		"vanity_domain": cfg.VanityDomain, "client_id": cfg.ClientID, "cloud": cfg.Cloud,
 		"token_url": cfg.TokenURL, "api_base": cfg.APIBase, "ca_bundle": cfg.CABundle,
 		"page_size": cfg.PageSize, "interval_minutes": cfg.IntervalMinutes, "stale_days": cfg.StaleDays,
-		"grace_days": cfg.GraceDays, "client_secret_set": cfg.ClientSecret != "", "from_env": fromEnv,
+		"grace_days": cfg.GraceDays, "client_secret_set": cfg.ClientSecret != "" || s.t.cfg.SecretStored(), "from_env": fromEnv,
+		"password_set": s.t.cfg.vault.Exists(), "unlocked": s.t.cfg.vault.Unlocked(), "legacy_secret": s.t.cfg.LegacySecret(),
+		"password_from_env": os.Getenv(passwordEnv) != "", "password_min": vaultMinPass,
 		"resolved_token_url": tok, "resolved_api_base": api, "stale_choices": staleChoices, "demo": s.t.demo,
 	}
 }
@@ -365,6 +368,10 @@ func (s *server) post(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "targets": c.Targets})
 	case "/api/settings":
 		s.saveSettings(w, body)
+	case "/api/unlock":
+		s.unlock(w, body)
+	case "/api/password":
+		s.setPassword(w, body)
 	case "/api/test":
 		s.testConnection(w, r, body)
 	default:
@@ -402,7 +409,74 @@ func (s *server) removeDevices(w http.ResponseWriter, r *http.Request, body json
 // (another program on this computer, or script in the page) can redirect a saved secret.
 func secretNeeded(cur, next Config, body jsonBody) bool {
 	fromEnv := os.Getenv(envMap["client_secret"]) != ""
-	return cur.ClientSecret != "" && !fromEnv && body.str("client_secret") == "" && cur.tokenHost() != next.tokenHost()
+	saved := cur.ClientSecret != "" || cur.SecretSaved // SecretSaved: in the vault, even while locked
+	return saved && !fromEnv && body.str("client_secret") == "" && cur.tokenHost() != next.tokenHost()
+}
+
+// openVault makes the vault ready to take a new client secret: already open, or created now
+// with the password given (or the one in the environment).
+func (s *server) openVault(password string) error {
+	v := s.t.cfg.vault
+	switch {
+	case v.Unlocked():
+		return nil
+	case v.Exists():
+		return errVaultLocked
+	}
+	if env := os.Getenv(passwordEnv); env != "" {
+		password = env
+	}
+	if password == "" {
+		return errors.New("Choose a password to protect the client secret. It is asked for when the program starts.")
+	}
+	return v.Create(password)
+}
+
+// unlock opens the vault after a restart, so pulls can sign in again.
+func (s *server) unlock(w http.ResponseWriter, body jsonBody) {
+	t := s.t
+	if err := t.cfg.vault.Unlock(body.str("password")); err != nil {
+		errJSON(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := t.cfg.Protect(); err != nil {
+		errJSON(w, http.StatusInternalServerError, "Could not save settings: "+err.Error())
+		return
+	}
+	t.Wake()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// setPassword creates the password (which also encrypts a secret left readable by an earlier
+// version), or changes it when "current" is given.
+func (s *server) setPassword(w http.ResponseWriter, body jsonBody) {
+	t := s.t
+	if t.demo {
+		errJSON(w, http.StatusBadRequest, "Demo mode saves nothing, so there is no password to set.")
+		return
+	}
+	v := t.cfg.vault
+	var err error
+	switch {
+	case os.Getenv(passwordEnv) != "":
+		err = errors.New("The password is set by " + passwordEnv + ". Change it there, then start once with --reset-secret and enter the client secret again.")
+	case v.Exists():
+		err = v.ChangePassword(body.str("current"), body.str("new"))
+	default:
+		err = v.Create(body.str("new"))
+	}
+	if err == nil {
+		err = t.cfg.Protect()
+	}
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, errVaultPassword) {
+			code = http.StatusForbidden
+		}
+		errJSON(w, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 const secretNeededMsg = "The sign-in address changed. Enter the client secret again to confirm it."
@@ -485,6 +559,16 @@ func (s *server) saveSettings(w http.ResponseWriter, body jsonBody) {
 	if secretNeeded(cur, next, body) {
 		errJSON(w, http.StatusBadRequest, secretNeededMsg)
 		return
+	}
+	if !t.demo && body.str("client_secret") != "" && os.Getenv(envMap["client_secret"]) == "" {
+		if err := s.openVault(body.str("secret_password")); err != nil {
+			code := http.StatusBadRequest
+			if errors.Is(err, errVaultLocked) {
+				code = http.StatusLocked
+			}
+			errJSON(w, code, err.Error())
+			return
+		}
 	}
 	if err := t.cfg.Update(apply); err != nil {
 		errJSON(w, http.StatusInternalServerError, "Could not save settings: "+err.Error())
@@ -617,6 +701,7 @@ func run() int {
 	pullOnce := flag.Bool("pull-once", false, "pull once, save a snapshot and exit")
 	noBrowser := flag.Bool("no-browser", false, "don't open the browser")
 	noSched := flag.Bool("no-scheduler", false, "disable scheduled pulls in this process")
+	resetSecret := flag.Bool("reset-secret", false, "forget the saved client secret and its password, then exit")
 	showVer := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	log.SetFlags(log.Ldate | log.Ltime)
@@ -663,6 +748,13 @@ func run() int {
 	t, err := NewTracker(ctx, *dataDir, *demo)
 	if err != nil {
 		return fatal("Could not open data folder %s: %v", *dataDir, err)
+	}
+	if *resetSecret {
+		if err := t.cfg.ForgetSecret(); err != nil {
+			return fatal("Could not remove the saved secret: %v", err)
+		}
+		log.Printf("The saved client secret and its password are gone. Start again and enter the client secret in Settings.")
+		return 0
 	}
 	if *pullOnce {
 		return printResult(t.Pull(ctx))

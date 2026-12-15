@@ -2,6 +2,12 @@
 command-center-data/
 zcc-tracker-data/
 *.corrupt-*
+secrets.enc
+config.json
+# Credential notes kept beside the source during testing
+*API*.txt
+*.secret
+.env
 
 # Build output
 dist/

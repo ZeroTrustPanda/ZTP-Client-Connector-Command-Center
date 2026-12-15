@@ -40,6 +40,7 @@ button,input,select{font:inherit;color:inherit}
 .cta .arrow{color:var(--cc-pink)}
 .cta[disabled]{background:var(--cc-navy-20);color:var(--cc-navy-60);cursor:default}
 .btn{font-family:var(--cc-font-mono);font-size:12px;text-transform:uppercase;letter-spacing:.08em;padding:7px 12px;border:1px solid var(--cc-rule);background:transparent;cursor:pointer;border-radius:0;text-decoration:none;color:var(--cc-text);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn.sm{padding:3px 10px;font-size:12px;margin-left:6px}
 .btn:hover{border-color:var(--cc-bright-blue);color:var(--cc-link)}
 .btn.primary{background:var(--cc-bright-blue);color:#fff;border-color:var(--cc-bright-blue)}
 .btn.primary:hover{background:var(--cc-navy);border-color:var(--cc-navy);color:#fff}
@@ -665,7 +666,10 @@ body.loading::before{content:"";position:fixed;top:0;left:0;height:3px;width:30%
             <div class="field"><label for="sCloud">Cloud</label><select id="sCloud"><option value="">Production</option><option value="beta">Beta</option><option value="gov">Gov (zidentitygov.net)</option><option value="govus">Gov US (zidentitygov.us)</option></select></div>
             <div class="field"><label for="sClientId">Client ID</label><input type="text" id="sClientId" autocomplete="off"></div>
             <div class="field"><label for="sSecret">Client secret</label><input type="password" id="sSecret" autocomplete="new-password"></div>
+            <div class="field" id="sPassF" hidden><label for="sPass">Password to protect the secret</label><input type="password" id="sPass" autocomplete="new-password"><div class="help">At least 12 characters. Asked for when the program starts.</div></div>
+            <div class="field" id="sPass2F" hidden><label for="sPass2">Password again</label><input type="password" id="sPass2" autocomplete="new-password"></div>
           </div>
+          <div class="help" id="sProtect" style="margin-top:10px"></div>
           <details style="margin-top:12px"><summary class="muted" style="font-size:13px;cursor:pointer">Advanced: endpoint overrides and CA bundle</summary>
             <div class="form-grid" style="margin-top:12px">
               <div class="field"><label for="sTokenUrl">Token URL override</label><input type="text" id="sTokenUrl"></div>
@@ -754,6 +758,20 @@ body.loading::before{content:"";position:fixed;top:0;left:0;height:3px;width:30%
     <div class="hbody"><div class="field"><label for="askInput" id="askLabel"></label><input id="askInput" type="text" autocomplete="off" class="mono"></div>
       <div class="msg err" id="askMsg" role="alert"></div></div>
     <div class="wfoot"><span class="spacer"></span><button type="button" class="btn" id="askCancel">Cancel</button><button type="submit" class="btn primary">Use this version</button></div>
+  </form>
+</div>
+
+<!-- Password that encrypts the saved client secret: unlock, create or change -->
+<div class="modal-bg" id="pwModal" role="dialog" aria-modal="true" aria-labelledby="pwTitle">
+  <form class="modal helpm" id="pwForm">
+    <div class="hhead"><div><div class="eyebrow">Client secret</div><h3 id="pwTitle"></h3></div></div>
+    <div class="hbody"><p id="pwText"></p>
+      <div class="field" id="pwCurF"><label for="pwCur" id="pwCurL">Password</label><input id="pwCur" type="password" autocomplete="current-password"></div>
+      <div class="field" id="pwNewF"><label for="pwNew" id="pwNewL">New password</label><input id="pwNew" type="password" autocomplete="new-password"><div class="help">At least 12 characters.</div></div>
+      <div class="field" id="pwNew2F"><label for="pwNew2" id="pwNew2L">New password again</label><input id="pwNew2" type="password" autocomplete="new-password"></div>
+      <div class="msg err" id="pwMsg" role="alert"></div>
+      <p class="help" id="pwForgot">Forgot it? Close the program, start it once with <span class="mono">--reset-secret</span>, then enter the client secret again. Your history is kept.</p></div>
+    <div class="wfoot"><span class="spacer"></span><button type="button" class="btn" id="pwCancel">Not now</button><button type="submit" class="btn primary" id="pwOk">Unlock</button></div>
   </form>
 </div>
 
@@ -883,6 +901,7 @@ async function loadStatus(){
   const b=$("#srcBadge");
   if(st.demo){ b.className="chip demo"; b.textContent="Demo data"; b.title="Synthetic tenant. Nothing is saved."; }
   else if(st.configured){ b.className="chip live"; b.textContent="Live · "+(st.tenant||"tenant"); b.title="Data from your tenant through OneAPI"; }
+  else if(st.locked){ b.className="chip off"; b.textContent="Locked"; b.title="Enter your password to unlock the saved client secret"; }
   else { b.className="chip off"; b.textContent="Not connected"; b.title=""; }
   const last=st.last, ok=st.last_ok; let dot="none", line1="No data yet";
   if(st.pulling){ dot="stale"; line1=`<b>Pulling…</b> ${esc(st.progress||"")}`; }
@@ -895,7 +914,10 @@ async function loadStatus(){
   const bn=[];
   if(st.pulling && !$("#wizModal").classList.contains("open")) bn.push(`<div class="banner">${progressHTML(st)}</div>`);
   if(last && !last.ok && !st.pulling) bn.push(`<div class="banner err"><div><b>The last pull failed ${esc(rel(last.taken_at))}.</b> ${esc(last.error)}</div><button class="btn" data-go="setup">Check settings</button></div>`);
+  if(st.locked) bn.push(`<div class="banner"><div><b>Locked.</b> The saved client secret is encrypted. Enter your password to resume pulls. Saved history is still shown.</div><button class="btn primary" data-pw="unlock">Unlock</button></div>`);
+  if(st.legacy_secret) bn.push(`<div class="banner err"><div><b>Your client secret is saved unencrypted</b> by an earlier version. Set a password to encrypt it.</div><button class="btn primary" data-pw="create">Set a password</button></div>`);
   $("#banners").innerHTML=bn.join(""); wireGo($("#banners"));
+  $("#banners").querySelectorAll("[data-pw]").forEach(x=>x.onclick=()=>openPw(x.dataset.pw));
 }
 $("#pullBtn").onclick = async ()=>{
   try{ await api("/api/pull",{body:{}}); $("#pullBtn").disabled=true; kickStatus(); }catch(e){ toast(e.message,true); }
@@ -1730,15 +1752,33 @@ async function renderSetup(){
   $("#sResolved").textContent = s.resolved_token_url && (s.vanity_domain||s.token_url) ? `Calls ${s.resolved_token_url} and ${s.resolved_api_base}` : "";
   const envs=Object.entries(s.from_env||{}).filter(([k,v])=>v).map(([k])=>k);
   $("#sEnvNote").textContent = envs.length ? `Set by environment variables, which win over saved values: ${envs.join(", ")}` : "";
+  const np=needPw(); $("#sPassF").hidden=$("#sPass2F").hidden=!np; $("#sPass").value=$("#sPass2").value="";
+  $("#sProtect").innerHTML = s.demo ? "" : s.from_env.client_secret ? "The client secret comes from an environment variable and is not saved."
+    : s.legacy_secret ? `<b>Saved unencrypted by an earlier version.</b> <button type="button" class="btn sm" data-pw="create">Set a password</button>`
+    : !s.password_set ? "The client secret is saved encrypted with a password you choose."
+    : `The saved client secret is encrypted with your password${s.password_from_env?", supplied by an environment variable":""}. ${s.unlocked?"":"<b>Locked.</b> "}`
+      + (s.unlocked?"":`<button type="button" class="btn sm" data-pw="unlock">Unlock</button> `) + (s.password_from_env?"":`<button type="button" class="btn sm" data-pw="change">Change password</button>`);
+  $("#sProtect").querySelectorAll("[data-pw]").forEach(x=>x.onclick=()=>openPw(x.dataset.pw));
   $("#credFs").disabled=!!s.demo; $("#sTest").disabled=!!s.demo; $("#sSaveConn").disabled=!!s.demo;
   $("#cMsg2").textContent = s.demo ? "Demo mode: credentials are off. Restart without --demo to connect a tenant." : ""; $("#cMsg2").className="msg";
   const st=S.status;
   $("#dataInfo").innerHTML = st.demo ? `<dt>Storage</dt><dd>Demo mode keeps everything in memory. Nothing is saved.</dd>`
     : `<dt>Data folder</dt><dd class="mono">${esc(st.data_dir)}</dd><dt>Snapshots</dt><dd>${fmtN(st.snapshots)} successful pulls</dd><dt>Last pull</dt><dd>${st.last_ok?esc(fmtTime(st.last_ok.taken_at,true))+` · ${fmtN(st.last_ok.total_raw)} records → ${fmtN(st.last_ok.physical)} devices · ${(st.last_ok.duration_ms/1000).toFixed(1)}s`:"—"}</dd><dt>Start over</dt><dd>Close the app and delete the data folder.</dd>`;
 }
+/* A new secret needs a password the first time, unless the environment supplies one. */
+function needPw(){ const s=S.settings; return !!s && !s.demo && !s.password_set && !s.password_from_env && !(s.from_env||{}).client_secret; }
+function pwProblem(secret, p1, p2){ const s=S.settings||{};
+  if(!secret) return "";
+  if(s.password_set && !s.unlocked && !(s.from_env||{}).client_secret) return "Unlock first: the saved secret is locked.";
+  if(!needPw()) return "";
+  if([...p1].length < (s.password_min||12)) return `Choose a password of at least ${s.password_min||12} characters to protect the client secret.`;
+  return p1!==p2 ? "The two passwords don't match." : ""; }
 function connBody(){ return {vanity_domain:$("#sVanity").value,cloud:$("#sCloud").value,client_id:$("#sClientId").value,client_secret:$("#sSecret").value,
   token_url:$("#sTokenUrl").value,api_base:$("#sApiBase").value,ca_bundle:$("#sCa").value,page_size:Number($("#sPage").value)||5000}; }
-$("#sSaveConn").onclick=async()=>{ try{ await api("/api/settings",{body:connBody()}); toast("Connection saved"); await refreshAll({options:false}); }catch(e){ $("#cMsg2").textContent=e.message; $("#cMsg2").className="msg err"; } };
+$("#sSaveConn").onclick=async()=>{ const body=connBody(), bad=pwProblem(body.client_secret,$("#sPass").value,$("#sPass2").value);
+  if(bad){ $("#cMsg2").textContent=bad; $("#cMsg2").className="msg err"; return; }
+  if(body.client_secret && needPw()) body.secret_password=$("#sPass").value;
+  try{ await api("/api/settings",{body}); toast("Connection saved"); await refreshAll({options:false}); }catch(e){ $("#cMsg2").textContent=e.message; $("#cMsg2").className="msg err"; } };
 $("#sTest").onclick=async()=>{ $("#cMsg2").textContent="Testing…"; $("#cMsg2").className="msg";
   try{ const r=await api("/api/test",{body:connBody()}); $("#cMsg2").textContent="✓ "+r.message; }catch(e){ $("#cMsg2").textContent=e.message; $("#cMsg2").className="msg err"; } };
 $("#sSaveRules").onclick=async()=>{ try{ await api("/api/settings",{body:{interval_minutes:Number($("#sInterval").value),stale_days:Number($("#sStale").value),grace_days:Number($("#sGrace").value)}});
@@ -1880,7 +1920,11 @@ const HELP = {
   /* ---- settings ---- */
   "set.vanity": {g:"Settings", t:"Vanity domain", b:`<p>The first part of your ZIdentity sign-in address: <span class="mono">acme</span> in <span class="mono">acme.zslogin.net</span>.</p>`},
   "set.cloud": {g:"Settings", t:"Cloud", b:`<p>Production for almost every tenant. Beta, Gov and Gov US only if your tenant is on one of those clouds.</p>`},
-  "set.client": {g:"Settings", t:"Client ID and secret", b:`<p>From an API client in the ZIdentity Admin Portal (<b>Integration → API Clients</b>) with a role that has read access to Client Connector. The secret is saved only on this computer and is never shown again.</p>`},
+  "set.client": {g:"Settings", t:"Client ID and secret", b:`<p>From an API client in the ZIdentity Admin Portal (<b>Integration → API Clients</b>) with a role that has read access to Client Connector. The secret is saved only on this computer, encrypted, and is never shown again.</p>`},
+  "set.password": {g:"Settings", t:"Password for the client secret", b:`<p>The client secret is saved encrypted (AES-256). The key is made from a password you choose, and neither the key nor the password is written to disk, so a copy of the data folder is no use without it.</p>
+    <ul><li><b>After a restart</b> the program asks for the password. Until then pulls are paused and the saved history is still shown.</li>
+    <li><b>Unattended pulls:</b> set the <span class="mono">COMMAND_CENTER_PASSWORD</span> environment variable and the program unlocks itself.</li>
+    <li><b>Forgot it?</b> Start the program once with <span class="mono">--reset-secret</span>, then enter the client secret again. History is kept.</li></ul>`},
   "set.interval": {g:"Settings", t:"Pull every (minutes)", b:`<p>How often to download the device list. Each pull is a snapshot on the charts. 60 minutes suits most tenants; 0 turns scheduled pulls off. Pulls only run while the app is open.</p>`},
   "set.stale": {g:"Settings", t:"Active = seen within", b:`<p>How recently a device must have checked in to count as active. Older devices are <b>stale</b> and left out of the rollout numbers.</p>`},
   "set.grace": {g:"Settings", t:"Grace period (days)", b:`<p>Days after you pick a target before devices below it count as behind.</p>`},
@@ -1899,7 +1943,7 @@ const HELP_SPOTS = {
   "setup:Connection":"set.client", "setup:Schedule and rules":"set.interval",
   "cleanup:Candidates":"cl.soft", "cleanup:History":"cl.perm",
 };
-const HELP_LABELS = {"sVanity":"set.vanity","sCloud":"set.cloud","sClientId":"set.client","sSecret":"set.client","sInterval":"set.interval","sStale":"set.stale",
+const HELP_LABELS = {"sVanity":"set.vanity","sCloud":"set.cloud","sClientId":"set.client","sSecret":"set.client","sPass":"set.password","sInterval":"set.interval","sStale":"set.stale",
   "sGrace":"set.grace","sTokenUrl":"set.advanced","sApiBase":"set.advanced","sCa":"set.advanced","sPage":"set.advanced",
   "fOs":"rule.filters","fPolicy":"rule.filters","dStatus":"status.laggard_online|Status","eState":"rule.active|State","pOutcome":"po.baseline","pCheck":"po.baseline",
   "xDays":"dx.window","xTheme":"dx.themes","cDays":"cl.rule"};
@@ -1948,6 +1992,30 @@ $("#askForm").onsubmit=e=>{ e.preventDefault(); const v=$("#askInput").value.tri
   if(!/\d/.test(v)){ $("#askMsg").textContent="Enter a version number, for example 4.8.0.232."; return; } askDone(v); };
 $("#askCancel").onclick=()=>askDone(null);
 $("#askModal").addEventListener("click",e=>{ if(e.target.id==="askModal") askDone(null); });
+/* Password dialog. mode: unlock (after a restart), create (encrypt a secret an earlier version left readable), change. */
+let _pwMode=null;
+function openPw(mode){ _pwMode=mode; const c=mode==="create", u=mode==="unlock";
+  $("#pwTitle").textContent = u?"Unlock the saved client secret":c?"Set a password":"Change the password";
+  $("#pwText").textContent = u?"The client secret is encrypted with your password. Enter it to resume pulls."
+    : c?"The client secret will be encrypted with this password. You'll be asked for it when the program starts.":"The client secret is encrypted again with the new password.";
+  $("#pwCurF").hidden=c; $("#pwNewF").hidden=$("#pwNew2F").hidden=u; $("#pwForgot").hidden=c;
+  $("#pwCurL").textContent=u?"Password":"Current password"; $("#pwNewL").textContent=c?"Password":"New password"; $("#pwNew2L").textContent=c?"Password again":"New password again";
+  $("#pwOk").textContent=u?"Unlock":c?"Set password":"Change password"; $("#pwCancel").textContent=u?"Not now":"Cancel";
+  ["pwCur","pwNew","pwNew2"].forEach(i=>$("#"+i).value=""); $("#pwMsg").textContent="";
+  $("#pwModal").classList.add("open"); modalOpen("pwModal", c?$("#pwNew"):$("#pwCur")); }
+function closePw(){ $("#pwModal").classList.remove("open"); modalClose("pwModal"); }
+$("#pwCancel").onclick=closePw;
+$("#pwModal").addEventListener("click",e=>{ if(e.target.id==="pwModal") closePw(); });
+$("#pwForm").onsubmit=async e=>{ e.preventDefault(); const m=$("#pwMsg"), mode=_pwMode; m.textContent="";
+  if(mode!=="unlock"){ if([...$("#pwNew").value].length<12){ m.textContent="Use at least 12 characters."; return; }
+    if($("#pwNew").value!==$("#pwNew2").value){ m.textContent="The two passwords don't match."; return; } }
+  $("#pwOk").disabled=true;
+  try{ if(mode==="unlock") await api("/api/unlock",{body:{password:$("#pwCur").value}});
+    else await api("/api/password",{body:{current:$("#pwCur").value,new:$("#pwNew").value}});
+    closePw(); toast(mode==="unlock"?"Unlocked":mode==="create"?"Password set. The client secret is now encrypted.":"Password changed");
+    S.settings=null; await refreshAll({options:false}); if(mode==="unlock") maybeWizard(); }
+  catch(err){ m.textContent=err.message; $("#pwCur").select(); }
+  finally{ $("#pwOk").disabled=false; } };
 function placeHelp(){
   // "About this dashboard" on every tab
   TABS.forEach(t=>{ const sec=$("#tab-"+t); if(!sec || t==="help" || sec.querySelector(":scope > .about") || !HELP["tab."+t]) return;
@@ -2057,15 +2125,21 @@ function renderWizard(){
       <div class="form-grid"><div class="field"><label for="wVanity">Vanity domain</label><input id="wVanity" type="text" placeholder="acme" value="${esc(S.settings?S.settings.vanity_domain:"")}"></div>
         <div class="field"><label for="wCloud">Cloud</label><select id="wCloud"><option value="">Production</option><option value="beta">Beta</option><option value="gov">Gov</option><option value="govus">Gov US</option></select></div>
         <div class="field"><label for="wId">Client ID</label><input id="wId" type="text" autocomplete="off" value="${esc(S.settings?S.settings.client_id:"")}"></div>
-        <div class="field"><label for="wSecret">Client secret</label><input id="wSecret" type="password" autocomplete="new-password" placeholder="${S.settings&&S.settings.client_secret_set?"Saved. Leave blank to keep it":""}"></div></div>
+        <div class="field"><label for="wSecret">Client secret</label><input id="wSecret" type="password" autocomplete="new-password" placeholder="${S.settings&&S.settings.client_secret_set?"Saved. Leave blank to keep it":""}"></div>
+        ${needPw()?`<div class="field"><label for="wPass">Password to protect the secret</label><input id="wPass" type="password" autocomplete="new-password"><div class="help">At least 12 characters. The secret is saved encrypted with it, and you'll be asked for it when the program starts.</div></div>
+        <div class="field"><label for="wPass2">Password again</label><input id="wPass2" type="password" autocomplete="new-password"></div>`:""}</div>
       <button class="btn primary" id="wTest">Test and save connection</button>
       <div id="wConnMsg">${W.connected?'<div class="callout-note ok">✓ Connected. Click Next.</div>':""}</div>
       ${st.demo?'<div class="callout-note">Demo mode: no tenant to connect. Click Next.</div>':""}`;
     if(st.demo){ b.querySelectorAll("input,select,#wTest").forEach(e=>e.disabled=true); }
     if(S.settings) $("#wCloud").value=S.settings.cloud||"";
-    $("#wTest").onclick=async()=>{ const m=$("#wConnMsg"); m.innerHTML='<div class="callout-note">Testing the connection…</div>';
+    $("#wTest").onclick=async()=>{ const m=$("#wConnMsg");
       const body={vanity_domain:$("#wVanity").value,cloud:$("#wCloud").value,client_id:$("#wId").value,client_secret:$("#wSecret").value};
-      try{ const r=await api("/api/test",{body}); await api("/api/settings",{body}); W.connected=true; await loadStatus(); _wasPulling=S.status.pulling||_wasPulling; kickStatus();
+      const np=needPw(), bad=pwProblem(body.client_secret, np?$("#wPass").value:"", np?$("#wPass2").value:"");
+      if(bad){ m.innerHTML=`<div class="callout-note err">${esc(bad)}</div>`; return; }
+      m.innerHTML='<div class="callout-note">Testing the connection…</div>';
+      try{ const r=await api("/api/test",{body}); await api("/api/settings",{body: np&&body.client_secret ? {...body, secret_password:$("#wPass").value} : body});
+        S.settings=await api("/api/settings"); b.querySelectorAll("#wPass,#wPass2").forEach(x=>{ x.value=""; x.disabled=true; }); W.connected=true; await loadStatus(); _wasPulling=S.status.pulling||_wasPulling; kickStatus();
         const pm=r.permissions||{};
         m.innerHTML=`<div class="callout-note ok"><b>✓ Connected and saved.</b> ${esc(r.message)}
           <ul class="perm"><li>✓ Device list: works</li>
@@ -2131,9 +2205,11 @@ async function wizNext(){
 /* The wizard opens on every launch until it has been finished once (saved in settings).
    "Set up later" only snoozes it for this browser session and leaves a banner to continue. */
 function firstOpenStep(){ const st=S.status; const hasTargets = S.targets && Object.keys(S.targets.targets||{}).length>0;
-  return !st.configured ? 0 : !st.last_ok ? 2 : !hasTargets ? 3 : 4; }
+  return !(st.configured||st.locked) ? 0 : !st.last_ok ? 2 : !hasTargets ? 3 : 4; }
 function maybeWizard(){
-  const st=S.status; if(st.setup_done) return;
+  const st=S.status;
+  if(st.locked && ssGet("cc-unlock-asked")!=="1"){ ssSet("cc-unlock-asked","1"); openPw("unlock"); return; }
+  if(st.setup_done || st.locked) return;
   if(ssGet("cc-wizard-snooze")==="1"){ renderSetupBanner(); return; }
   const step=firstOpenStep();
   if(step===4 && !st.demo){ api("/api/settings",{body:{setup_done:true}}).then(loadStatus).catch(()=>{}); return; } // set up by an earlier version
@@ -2148,7 +2224,7 @@ function renderSetupBanner(){
 
 /* ------------------------------------------------------------------ boot */
 document.addEventListener("keydown",e=>{ if(e.key!=="Escape" || !MODALS.length) return;
-  ({helpModal:closeHelp, rmModal:closeRm, wizModal:snoozeWizard, drawer:closeDrawer, tour:endTour, askModal:()=>askDone(null)})[MODALS[MODALS.length-1].id](); });
+  ({helpModal:closeHelp, rmModal:closeRm, wizModal:snoozeWizard, drawer:closeDrawer, tour:endTour, askModal:()=>askDone(null), pwModal:closePw})[MODALS[MODALS.length-1].id](); });
 let _rs; addEventListener("resize",()=>{clearTimeout(_rs);_rs=setTimeout(redrawCharts,150);});
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",renderTab);
 (async()=>{
