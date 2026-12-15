@@ -1,0 +1,39 @@
+name: Release
+
+# Run by hand from the Actions tab. Builds every platform from the chosen commit, tags it and
+# publishes the files with their checksums.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, without the "v" (must match appVersion in main.go)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: grep -q "appVersion *= *\"$VERSION\"" main.go || (echo "main.go does not say $VERSION" && exit 1)
+      - name: Test
+        run: go vet ./... && go test -race -count=1 ./...
+      - name: Build every platform
+        run: ./build.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "v$VERSION" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "ZTP Client Connector Command Center $VERSION" \
+            --notes "See CHANGELOG.md for what changed and SECURITY.md for how the client secret is protected. The files are not code signed: check them against SHA256SUMS.txt."
